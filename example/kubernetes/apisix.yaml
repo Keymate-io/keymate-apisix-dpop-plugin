@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apisix
+  namespace: dpop-example
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: apisix
+  template:
+    metadata:
+      labels:
+        app: apisix
+    spec:
+      initContainers:
+        # Copy Lua and WASM plugins from the built image
+        - name: copy-plugins
+          image: keymate-dpop-plugin:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "cp -r /plugins/* /shared-plugins/"]
+          volumeMounts:
+            - name: plugins
+              mountPath: /shared-plugins
+      containers:
+        - name: apisix
+          image: apache/apisix:3.11.0-debian
+          ports:
+            - name: http
+              containerPort: 9080
+            - name: https
+              containerPort: 9443
+          volumeMounts:
+            - name: apisix-config
+              mountPath: /usr/local/apisix/conf/config.yaml
+              subPath: config.yaml
+            - name: apisix-config
+              mountPath: /usr/local/apisix/conf/apisix.yaml
+              subPath: apisix.yaml
+            - name: plugins
+              mountPath: /usr/local/apisix/apisix/plugins/keymate-dpop.lua
+              subPath: lua/keymate-dpop.lua
+            - name: plugins
+              mountPath: /usr/local/apisix/wasm/keymate-dpop.wasm
+              subPath: wasm/keymate-dpop.wasm
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: apisix-config
+          configMap:
+            name: apisix-config
+        - name: plugins
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: apisix
+  namespace: dpop-example
+spec:
+  selector:
+    app: apisix
+  ports:
+    - name: http
+      port: 9080
+      targetPort: 9080
+    - name: https
+      port: 9443
+      targetPort: 9443

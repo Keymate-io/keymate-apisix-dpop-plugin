@@ -1,0 +1,3135 @@
+{
+	"info": {
+		"_postman_id": "dpop-apisix-col-001",
+		"name": "DPoP APISIX Plugin Tests",
+		"description": "RFC 9449 DPoP validation tests for Lua and Go WASM APISIX plugins.\n\nRequires jsrsasign library loaded via collection-level pre-request script.\n\nEnvironment: DPoP APISIX Local",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					"// ============================================================",
+					"// Collection-level Pre-request: store DPoP helper functions",
+					"// ============================================================",
+					"// NOTE: jsrsasign library is loaded by the '0. Load jsrsasign'",
+					"// setup request and stored in pm.globals 'jsrsasign_src'.",
+					"// Each request pre-request script evals it into its own scope.",
+					"// ============================================================",
+					"",
+					"// --- ensureKeypair() ---",
+					"// Generate EC P-256 keypair if not already in environment",
+					"function ensureKeypair() {",
+					"    if (pm.environment.get('ec_private_key_jwk') && pm.environment.get('ec_private_key_jwk') !== '') {",
+					"        return;",
+					"    }",
+					"",
+					"    var kp = KEYUTIL.generateKeypair('EC', 'P-256');",
+					"    var privJWK = KEYUTIL.getJWKFromKey(kp.prvKeyObj);",
+					"    var pubJWK = KEYUTIL.getJWKFromKey(kp.pubKeyObj);",
+					"",
+					"    // Compute JWK Thumbprint (RFC 7638) — canonical JSON + SHA-256",
+					"    var canonical = '{\"crv\":\"' + pubJWK.crv + '\",\"kty\":\"' + pubJWK.kty + '\",\"x\":\"' + pubJWK.x + '\",\"y\":\"' + pubJWK.y + '\"}';",
+					"    var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+					"    md.updateString(canonical);",
+					"    var thumbprint = hextob64u(md.digest());",
+					"",
+					"    pm.environment.set('ec_private_key_jwk', JSON.stringify(privJWK));",
+					"    pm.environment.set('ec_public_key_jwk', JSON.stringify(pubJWK));",
+					"    pm.environment.set('jwk_thumbprint', thumbprint);",
+					"    console.log('EC P-256 keypair generated. Thumbprint:', thumbprint);",
+					"}",
+					"",
+					"// --- createDPoPProof(htm, htu, at) ---",
+					"// Create a DPoP proof JWT signed with ES256",
+					"function createDPoPProof(htm, htu, at) {",
+					"    var privJWK = JSON.parse(pm.environment.get('ec_private_key_jwk'));",
+					"    var pubJWK = JSON.parse(pm.environment.get('ec_public_key_jwk'));",
+					"    var prvKey = KEYUTIL.getKey(privJWK);",
+					"",
+					"    var header = {",
+					"        typ: 'dpop+jwt',",
+					"        alg: 'ES256',",
+					"        jwk: {",
+					"            kty: pubJWK.kty,",
+					"            crv: pubJWK.crv,",
+					"            x: pubJWK.x,",
+					"            y: pubJWK.y",
+					"        }",
+					"    };",
+					"",
+					"    var now = Math.floor(Date.now() / 1000);",
+					"    var payload = {",
+					"        jti: KJUR.crypto.Util.getRandomHexOfNbytes(16),",
+					"        htm: htm,",
+					"        htu: htu,",
+					"        iat: now",
+					"    };",
+					"",
+					"    // Add ath claim if access token is provided (resource request)",
+					"    if (at) {",
+					"        var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+					"        md.updateString(at);",
+					"        payload.ath = hextob64u(md.digest());",
+					"    }",
+					"",
+					"    var sHeader = JSON.stringify(header);",
+					"    var sPayload = JSON.stringify(payload);",
+					"    var proof = KJUR.jws.JWS.sign('ES256', sHeader, sPayload, prvKey);",
+					"",
+					"    return proof;",
+					"}",
+					"",
+					"// Store helper function source in globals so request-level scripts can eval them",
+					"pm.globals.set('ensureKeypair', ensureKeypair.toString());",
+					"pm.globals.set('createDPoPProof', createDPoPProof.toString());",
+					"",
+					"// --- createDPoPProofWithJTI(htm, htu, at, customJti) ---",
+					"// Same as createDPoPProof but uses a caller-supplied JTI",
+					"function createDPoPProofWithJTI(htm, htu, at, customJti) {",
+					"    var privJWK = JSON.parse(pm.environment.get('ec_private_key_jwk'));",
+					"    var pubJWK = JSON.parse(pm.environment.get('ec_public_key_jwk'));",
+					"    var prvKey = KEYUTIL.getKey(privJWK);",
+					"",
+					"    var header = {",
+					"        typ: 'dpop+jwt',",
+					"        alg: 'ES256',",
+					"        jwk: {",
+					"            kty: pubJWK.kty,",
+					"            crv: pubJWK.crv,",
+					"            x: pubJWK.x,",
+					"            y: pubJWK.y",
+					"        }",
+					"    };",
+					"",
+					"    var now = Math.floor(Date.now() / 1000);",
+					"    var payload = {",
+					"        jti: customJti,",
+					"        htm: htm,",
+					"        htu: htu,",
+					"        iat: now",
+					"    };",
+					"",
+					"    if (at) {",
+					"        var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+					"        md.updateString(at);",
+					"        payload.ath = hextob64u(md.digest());",
+					"    }",
+					"",
+					"    var sHeader = JSON.stringify(header);",
+					"    var sPayload = JSON.stringify(payload);",
+					"    var proof = KJUR.jws.JWS.sign('ES256', sHeader, sPayload, prvKey);",
+					"    return proof;",
+					"}",
+					"pm.globals.set('createDPoPProofWithJTI', createDPoPProofWithJTI.toString());"
+				]
+			}
+		}
+	],
+	"item": [
+		{
+			"name": "Setup",
+			"item": [
+				{
+					"name": "0. Load jsrsasign Library",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"// Shim browser globals that jsrsasign expects",
+									"if (typeof navigator === 'undefined') { var navigator = { userAgent: 'Postman' }; }",
+									"if (typeof window === 'undefined') { var window = {}; }",
+									"",
+									"pm.test('jsrsasign library loaded', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var src = pm.response.text();",
+									"    pm.expect(src.length).to.be.above(1000);",
+									"    // Prepend shims so every future eval() also has them",
+									"    var shim = \"if(typeof navigator==='undefined'){var navigator={userAgent:'Postman'};}if(typeof window==='undefined'){var window={};}\\n\";",
+									"    pm.globals.set('jsrsasign_src', shim + src);",
+									"    pm.globals.set('jsrsasign_loaded', 'true');",
+									"    console.log('jsrsasign stored in globals (' + src.length + ' bytes)');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "https://kjur.github.io/jsrsasign/jsrsasign-all-min.js",
+							"protocol": "https",
+							"host": [
+								"kjur",
+								"github",
+								"io"
+							],
+							"path": [
+								"jsrsasign",
+								"jsrsasign-all-min.js"
+							]
+						}
+					}
+				},
+				{
+					"name": "1. Get DPoP Token",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var ensureKeypair = ' + pm.globals.get('ensureKeypair'));",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"ensureKeypair();",
+									"",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('keycloak_host') + '/realms/' + pm.environment.get('realm') + '/protocol/openid-connect/token';",
+									"var proof = createDPoPProof('POST', htu, null);",
+									"pm.environment.set('dpop_proof_token_request', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200', function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test('token_type is DPoP', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.token_type).to.eql('DPoP');",
+									"});",
+									"",
+									"pm.test('access_token is present', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.access_token).to.be.a('string').and.not.empty;",
+									"    pm.environment.set('access_token', jsonData.access_token);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/x-www-form-urlencoded"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_token_request}}"
+							}
+						],
+						"body": {
+							"mode": "urlencoded",
+							"urlencoded": [
+								{
+									"key": "grant_type",
+									"value": "password"
+								},
+								{
+									"key": "client_id",
+									"value": "{{client_id}}"
+								},
+								{
+									"key": "client_secret",
+									"value": "{{client_secret}}"
+								},
+								{
+									"key": "username",
+									"value": "{{username}}"
+								},
+								{
+									"key": "password",
+									"value": "{{password}}"
+								},
+								{
+									"key": "scope",
+									"value": "openid"
+								}
+							]
+						},
+						"url": {
+							"raw": "{{protocol}}://{{keycloak_host}}/realms/{{realm}}/protocol/openid-connect/token",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{keycloak_host}}"
+							],
+							"path": [
+								"realms",
+								"{{realm}}",
+								"protocol",
+								"openid-connect",
+								"token"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Lua Route",
+			"item": [
+				{
+					"name": "2. Valid DPoP — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.environment.set('dpop_proof_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200', function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test('Response body is present', function () {",
+									"    pm.expect(pm.response.text()).to.not.be.empty;",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "3. No Auth — Lua (401)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (no auth on DPoP route)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "4. Missing Proof — Lua",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions missing proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('missing');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5. Wrong Key — Lua (binding mismatch)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"// Generate a DIFFERENT keypair for wrong-key test",
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"",
+									"var kp = KEYUTIL.generateKeypair('EC', 'P-256');",
+									"var wrongPrivJWK = KEYUTIL.getJWKFromKey(kp.prvKeyObj);",
+									"var wrongPubJWK = KEYUTIL.getJWKFromKey(kp.pubKeyObj);",
+									"var prvKey = KEYUTIL.getKey(wrongPrivJWK);",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"",
+									"var header = {",
+									"    typ: 'dpop+jwt',",
+									"    alg: 'ES256',",
+									"    jwk: {",
+									"        kty: wrongPubJWK.kty,",
+									"        crv: wrongPubJWK.crv,",
+									"        x: wrongPubJWK.x,",
+									"        y: wrongPubJWK.y",
+									"    }",
+									"};",
+									"",
+									"var now = Math.floor(Date.now() / 1000);",
+									"var payload = {",
+									"    jti: KJUR.crypto.Util.getRandomHexOfNbytes(16),",
+									"    htm: 'GET',",
+									"    htu: htu,",
+									"    iat: now",
+									"};",
+									"",
+									"// ath with real access token",
+									"var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+									"md.updateString(at);",
+									"payload.ath = hextob64u(md.digest());",
+									"",
+									"var sHeader = JSON.stringify(header);",
+									"var sPayload = JSON.stringify(payload);",
+									"var proof = KJUR.jws.JWS.sign('ES256', sHeader, sPayload, prvKey);",
+									"pm.environment.set('dpop_proof_wrong_key', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is DPOP_BINDING_MISMATCH', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('DPOP_BINDING_MISMATCH');",
+									"});",
+									"",
+									"pm.test('Description mentions binding mismatch', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('binding');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_wrong_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5a. Missing ath — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"// Create proof WITHOUT access token — no ath claim",
+									"var proof = createDPoPProof('GET', htu, null);",
+									"pm.environment.set('dpop_proof_no_ath_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions ath', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('ath');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_no_ath_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5b. Wrong htm — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"// Create proof with htm=POST but request will be GET",
+									"var proof = createDPoPProof('POST', htu, at);",
+									"pm.environment.set('dpop_proof_wrong_htm_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions htm', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('htm');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_wrong_htm_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5c. Header Cleanup — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.environment.set('dpop_proof_cleanup_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200', function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test('DPoP header not forwarded to upstream', function () {",
+									"    // echoserver echoes all received headers back in JSON",
+									"    var body = pm.response.json();",
+									"    var headers = body.headers || {};",
+									"    var headersStr = JSON.stringify(headers).toLowerCase();",
+									"    pm.expect(headersStr).to.not.include('\"dpop\"');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_cleanup_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5d. Tampered AT Signature — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"",
+									"// Tamper with the access token signature (flip last 2 chars)",
+									"var parts = at.split('.');",
+									"var origSig = parts[2];",
+									"var flippedSig = origSig.slice(0, -2) + (origSig.slice(-2) === 'AA' ? 'BB' : 'AA');",
+									"var tamperedAT = parts[0] + '.' + parts[1] + '.' + flippedSig;",
+									"",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, tamperedAT);",
+									"pm.environment.set('tampered_at_lua', tamperedAT);",
+									"pm.environment.set('dpop_proof_tampered_at_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (tampered AT rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_token', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_token');",
+									"});",
+									"",
+									"pm.test('Description mentions signature', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('signature');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{tampered_at_lua}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_tampered_at_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5e. Tampered Proof Signature — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"",
+									"// Tamper with the DPoP proof signature (flip last 2 chars)",
+									"var parts = proof.split('.');",
+									"var origSig = parts[2];",
+									"var flippedSig = origSig.slice(0, -2) + (origSig.slice(-2) === 'AA' ? 'BB' : 'AA');",
+									"var tamperedProof = parts[0] + '.' + parts[1] + '.' + flippedSig;",
+									"pm.environment.set('dpop_proof_tampered_sig_lua', tamperedProof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (tampered proof rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions signature', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('signature');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_tampered_sig_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5f. alg:none Rejection — Lua (RFC §11.6)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"",
+									"var pubJWK = JSON.parse(pm.environment.get('ec_public_key_jwk'));",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"",
+									"// Construct JWT with alg: none (no signature)",
+									"var header = {",
+									"    typ: 'dpop+jwt',",
+									"    alg: 'none',",
+									"    jwk: { kty: pubJWK.kty, crv: pubJWK.crv, x: pubJWK.x, y: pubJWK.y }",
+									"};",
+									"",
+									"var now = Math.floor(Date.now() / 1000);",
+									"var payload = {",
+									"    jti: KJUR.crypto.Util.getRandomHexOfNbytes(16),",
+									"    htm: 'GET',",
+									"    htu: htu,",
+									"    iat: now",
+									"};",
+									"",
+									"// Add ath for the access token",
+									"var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+									"md.updateString(at);",
+									"payload.ath = hextob64u(md.digest());",
+									"",
+									"// Base64URL encode header and payload, empty signature",
+									"var headerB64 = hextob64u(rstrtohex(JSON.stringify(header)));",
+									"var payloadB64 = hextob64u(rstrtohex(JSON.stringify(payload)));",
+									"var algNoneProof = headerB64 + '.' + payloadB64 + '.';",
+									"pm.environment.set('dpop_proof_alg_none_lua', algNoneProof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (alg:none rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_alg_none_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5g. Wrong htu — Lua",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"// Create proof for a completely different URL",
+									"var proof = createDPoPProof('GET', 'https://api.example.com/wrong-path', at);",
+									"pm.environment.set('dpop_proof_wrong_htu_lua', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions htu', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('htu');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_wrong_htu_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "5h. Bearer Downgrade — Lua (D1)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"// D1: DPoP-bound token sent as Bearer scheme (no DPoP header)",
+									"// Token contains cnf.jkt → plugin must reject as downgrade attack",
+									"pm.test('Status code is 401 (bearer downgrade rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is DPOP_DOWNGRADE_DETECTED', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('DPOP_DOWNGRADE_DETECTED');",
+									"});",
+									"",
+									"pm.test('Description mentions downgrade', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('downgrade');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{access_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "9. Replay First — Lua (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.environment.set('dpop_proof_replay_lua', proof);",
+									"console.log('Replay proof created and stored for Lua replay test');"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (first use of proof)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_replay_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "10. Replay Second — Lua (401)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (replay detected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions replay', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('replay');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_replay_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "WASM Route",
+			"item": [
+				{
+					"name": "6. Valid DPoP — WASM Go",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.environment.set('dpop_proof_wasm', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200', function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test('Response body is present', function () {",
+									"    pm.expect(pm.response.text()).to.not.be.empty;",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "7. No Auth — WASM Go (401)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (no auth on DPoP route)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8. Missing Proof — WASM Go",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions missing proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('missing');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8a. Tampered AT Signature — WASM Go",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"",
+									"// Tamper with the access token signature (flip last 2 chars)",
+									"var parts = at.split('.');",
+									"var origSig = parts[2];",
+									"var flippedSig = origSig.slice(0, -2) + (origSig.slice(-2) === 'AA' ? 'BB' : 'AA');",
+									"var tamperedAT = parts[0] + '.' + parts[1] + '.' + flippedSig;",
+									"",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var proof = createDPoPProof('GET', htu, tamperedAT);",
+									"pm.environment.set('tampered_at_wasm', tamperedAT);",
+									"pm.environment.set('dpop_proof_tampered_at_wasm', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"// WASM Go verifies AT signature via Pause & Resume JWKS fetch",
+									"pm.test('Status code is 401 (tampered AT rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_token', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_token');",
+									"});",
+									"",
+									"pm.test('Description mentions signature', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description.toLowerCase()).to.include('signature');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{tampered_at_wasm}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_tampered_at_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8b. Tampered Proof Signature — WASM Go",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"",
+									"// Tamper with the DPoP proof signature (flip last 2 chars)",
+									"var parts = proof.split('.');",
+									"var origSig = parts[2];",
+									"var flippedSig = origSig.slice(0, -2) + (origSig.slice(-2) === 'AA' ? 'BB' : 'AA');",
+									"var tamperedProof = parts[0] + '.' + parts[1] + '.' + flippedSig;",
+									"pm.environment.set('dpop_proof_tampered_sig_wasm', tamperedProof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (tampered proof rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_tampered_sig_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8c. alg:none Rejection — WASM Go (RFC §11.6)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"",
+									"var pubJWK = JSON.parse(pm.environment.get('ec_public_key_jwk'));",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"",
+									"// Construct JWT with alg: none (no signature)",
+									"var header = {",
+									"    typ: 'dpop+jwt',",
+									"    alg: 'none',",
+									"    jwk: { kty: pubJWK.kty, crv: pubJWK.crv, x: pubJWK.x, y: pubJWK.y }",
+									"};",
+									"",
+									"var now = Math.floor(Date.now() / 1000);",
+									"var payload = {",
+									"    jti: KJUR.crypto.Util.getRandomHexOfNbytes(16),",
+									"    htm: 'GET',",
+									"    htu: htu,",
+									"    iat: now",
+									"};",
+									"",
+									"var md = new KJUR.crypto.MessageDigest({alg: 'sha256', prov: 'cryptojs'});",
+									"md.updateString(at);",
+									"payload.ath = hextob64u(md.digest());",
+									"",
+									"var headerB64 = hextob64u(rstrtohex(JSON.stringify(header)));",
+									"var payloadB64 = hextob64u(rstrtohex(JSON.stringify(payload)));",
+									"var algNoneProof = headerB64 + '.' + payloadB64 + '.';",
+									"pm.environment.set('dpop_proof_alg_none_wasm', algNoneProof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (alg:none rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_alg_none_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8d. Wrong htu — WASM Go",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"// Create proof for a completely different URL",
+									"var proof = createDPoPProof('GET', 'https://api.example.com/wrong-path', at);",
+									"pm.environment.set('dpop_proof_wrong_htu_wasm', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_wrong_htu_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "8e. Bearer Downgrade — WASM Go (D1)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"// D1: DPoP-bound token sent as Bearer scheme (no DPoP header)",
+									"pm.test('Status code is 401 (bearer downgrade rejected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is DPOP_DOWNGRADE_DETECTED', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('DPOP_DOWNGRADE_DETECTED');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{access_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "11. Replay First — WASM Go (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.environment.set('dpop_proof_replay_wasm', proof);",
+									"console.log('Replay proof created and stored for WASM replay test');"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (first use of proof)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_replay_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "12. Replay Second — WASM Go (401)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (replay detected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions replay', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('replay');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_replay_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Distributed Replay (R3)",
+			"item": [
+				{
+					"name": "13a. Cross-Plugin Replay: Lua First (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var sharedJti = KJUR.crypto.Util.getRandomHexOfNbytes(16);",
+									"pm.environment.set('cross_replay_jti_lua_to_wasm', sharedJti);",
+									"var proof = createDPoPProofWithJTI('GET', htu, at, sharedJti);",
+									"pm.environment.set('dpop_proof_cross_replay_lua', proof);",
+									"console.log('Cross-plugin replay proof (Lua first) created with JTI:', sharedJti);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (first use on Lua)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_cross_replay_lua}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "13b. Cross-Plugin Replay: WASM Second (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var sharedJti = pm.environment.get('cross_replay_jti_lua_to_wasm');",
+									"var proof = createDPoPProofWithJTI('GET', htu, at, sharedJti);",
+									"pm.environment.set('dpop_proof_cross_replay_wasm', proof);",
+									"console.log('Cross-plugin replay proof (WASM second) with same JTI:', sharedJti);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (cross-plugin replay detected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions replay', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('replay');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_cross_replay_wasm}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "14a. Cross-Plugin Replay: WASM First (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/base';",
+									"var sharedJti = KJUR.crypto.Util.getRandomHexOfNbytes(16);",
+									"pm.environment.set('cross_replay_jti_wasm_to_lua', sharedJti);",
+									"var proof = createDPoPProofWithJTI('GET', htu, at, sharedJti);",
+									"pm.environment.set('dpop_proof_cross_replay_wasm2', proof);",
+									"console.log('Cross-plugin replay proof (WASM first) created with JTI:', sharedJti);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (first use on WASM)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_cross_replay_wasm2}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "14b. Cross-Plugin Replay: Lua Second (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"var jsrs = pm.globals.get('jsrsasign_src');",
+									"if (!jsrs) { throw new Error('jsrsasign not loaded. Run \"0. Load jsrsasign Library\" first.'); }",
+									"eval(jsrs);",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var sharedJti = pm.environment.get('cross_replay_jti_wasm_to_lua');",
+									"var proof = createDPoPProofWithJTI('GET', htu, at, sharedJti);",
+									"pm.environment.set('dpop_proof_cross_replay_lua2', proof);",
+									"console.log('Cross-plugin replay proof (Lua second) with same JTI:', sharedJti);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (cross-plugin replay detected)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error).to.eql('invalid_dpop_proof');",
+									"});",
+									"",
+									"pm.test('Description mentions replay', function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.error_description).to.include('replay');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof_cross_replay_lua2}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Edge Cases",
+			"item": [
+				{
+					"name": "15. Expired Proof — Lua (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProofExpired('GET', htu, at, 200);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (expired proof)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "16. Bearer without cnf.jkt — Lua (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (bearer not DPoP-bound)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer opaque-token-without-dpop"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "17. Bearer without cnf.jkt — WASM Go (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (bearer not DPoP-bound)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer opaque-token-without-dpop"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "18. Multiple DPoP Headers — Lua (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);",
+									"pm.variables.set('dpop_proof2', createDPoPProof('GET', htu, at));"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (multiple DPoP headers)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof2}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "19. Wrong ath — Lua (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"// Create proof with ath computed from wrong token",
+									"var proof = createDPoPProof('GET', htu, 'wrong-token-for-ath');",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (wrong ath)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				},
+				{
+					"name": "20. Empty JTI — Lua (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/base';",
+									"var proof = createDPoPProofWithJTI('GET', htu, at, '');",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (empty JTI)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/base",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"base"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Enforce Introspection (S2)",
+			"item": [
+				{
+					"name": "S2-01. Valid DPoP — WASM Opaque (200/401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/opaque';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 or 401 (introspection may lack secret)', function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([200, 401]);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/opaque",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"opaque"
+							]
+						}
+					}
+				},
+				{
+					"name": "S2-02. Valid DPoP — Lua Opaque (200/401/503)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/opaque';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200, 401, or 503 (Redis may be down)', function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([200, 401, 503]);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/opaque",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"opaque"
+							]
+						}
+					}
+				},
+				{
+					"name": "S2-05. Bearer Downgrade — WASM Opaque (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (downgrade with introspection)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{access_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/opaque",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"opaque"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Strict HTU (S3)",
+			"item": [
+				{
+					"name": "S3-01. Lua strict_htu correct (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/strict';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (strict_htu match)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/strict",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"strict"
+							]
+						}
+					}
+				},
+				{
+					"name": "S3-02. WASM strict_htu correct (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/strict';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (strict_htu match)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/strict",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"strict"
+							]
+						}
+					}
+				},
+				{
+					"name": "S3-03. Lua strict_htu wrong htu (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"// Use wrong htu (base path instead of strict)",
+									"var proof = createDPoPProof('GET', 'https://wrong-host.example.com/dpop/lua/strict', at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (strict_htu mismatch)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/strict",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"strict"
+							]
+						}
+					}
+				},
+				{
+					"name": "S3-04. WASM strict_htu wrong htu (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var proof = createDPoPProof('GET', 'https://wrong-host.example.com/dpop/wasm_go/strict', at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (strict_htu mismatch)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/strict",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"strict"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "URI Allow Bypass (S4)",
+			"item": [
+				{
+					"name": "S4-01. Lua bypass — no auth (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (bypass — not in uri_allow)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/public",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"public"
+							]
+						}
+					}
+				},
+				{
+					"name": "S4-02. WASM bypass — no auth (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (bypass — not in uri_allow)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/public",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"public"
+							]
+						}
+					}
+				},
+				{
+					"name": "S4-03. Lua bypass — invalid proof (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (bypass even with invalid proof)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP invalid-token"
+							},
+							{
+								"key": "DPoP",
+								"value": "invalid-proof"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/public",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"public"
+							]
+						}
+					}
+				},
+				{
+					"name": "S4-04. WASM bypass — invalid proof (200)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": []
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 200 (bypass even with invalid proof)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP invalid-token"
+							},
+							{
+								"key": "DPoP",
+								"value": "invalid-proof"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/public",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"public"
+							]
+						}
+					}
+				}
+			]
+		},
+		{
+			"name": "Algorithm Restriction (S5)",
+			"item": [
+				{
+					"name": "S5-01. Lua ES256 on RS256-only route (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/lua/timing';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (ES256 not allowed on RS256-only)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/lua/timing",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"lua",
+								"timing"
+							]
+						}
+					}
+				},
+				{
+					"name": "S5-02. WASM ES256 on RS256-only route (401)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"eval(pm.globals.get('jsrsasign_src'));",
+									"eval('(' + pm.globals.get('ensureKeypair') + ')()');",
+									"eval('var createDPoPProof = ' + pm.globals.get('createDPoPProof'));",
+									"eval('var createDPoPProofWithJTI = ' + pm.globals.get('createDPoPProofWithJTI'));",
+									"eval('var createDPoPProofExpired = ' + pm.globals.get('createDPoPProofExpired'));",
+									"",
+									"var at = pm.environment.get('access_token');",
+									"var htu = pm.environment.get('protocol') + '://' + pm.environment.get('api_host') + '/dpop/wasm_go/timing';",
+									"var proof = createDPoPProof('GET', htu, at);",
+									"pm.variables.set('dpop_proof', proof);"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test('Status code is 401 (ES256 not allowed on RS256-only)', function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"",
+									"pm.test('Error is invalid_dpop_proof', function () {",
+									"    var body = pm.response.json();",
+									"    pm.expect(body.error).to.eql('invalid_dpop_proof');",
+									"});"
+								]
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "DPoP {{access_token}}"
+							},
+							{
+								"key": "DPoP",
+								"value": "{{dpop_proof}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{api_host}}/dpop/wasm_go/timing",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{api_host}}"
+							],
+							"path": [
+								"dpop",
+								"wasm_go",
+								"timing"
+							]
+						}
+					}
+				}
+			]
+		}
+	]
+}

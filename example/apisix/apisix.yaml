@@ -1,0 +1,166 @@
+routes:
+  # --- Scenario 1: Base ---
+  - uri: /dpop/lua/base
+    plugins:
+      keymate-dpop:
+        allowed_algs: ["ES256"]
+        proof_max_age: 120
+        clock_skew_seconds: 5
+        strict_htu: false
+        send_thumbprint_header: true
+        verify_access_token: true
+        discovery: http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration
+        introspection_endpoint: http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect
+        introspection_client_id: dpop-client
+        introspection_client_secret: dpop-client-secret
+        introspection_cache_ttl: 300
+        replay_cache:
+          type: memory
+          fallback: memory
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  - uri: /dpop/wasm_go/base
+    plugins:
+      keymate-dpop-wasm:
+        conf: '{"allowed_algs":["ES256"],"proof_max_age":120,"clock_skew_seconds":5,"strict_htu":false,"send_thumbprint_header":true,"verify_access_token":true,"discovery":"http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration","introspection_endpoint":"http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect","introspection_client_id":"dpop-client","introspection_client_secret":"dpop-client-secret","introspection_cache_ttl":300,"replay_cache":{"type":"memory","fallback":"memory"}}'
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  # --- Scenario 2: Opaque (enforce_introspection, memory cache) ---
+  - uri: /dpop/lua/opaque
+    plugins:
+      keymate-dpop:
+        allowed_algs: ["ES256"]
+        proof_max_age: 120
+        clock_skew_seconds: 5
+        strict_htu: false
+        send_thumbprint_header: true
+        verify_access_token: true
+        enforce_introspection: true
+        discovery: http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration
+        introspection_endpoint: http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect
+        introspection_client_id: dpop-client
+        introspection_client_secret: dpop-client-secret
+        introspection_cache_ttl: 300
+        replay_cache:
+          type: memory
+          fallback: memory
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  - uri: /dpop/wasm_go/opaque
+    plugins:
+      keymate-dpop-wasm:
+        conf: '{"allowed_algs":["ES256"],"proof_max_age":120,"clock_skew_seconds":5,"strict_htu":false,"send_thumbprint_header":true,"verify_access_token":true,"enforce_introspection":true,"discovery":"http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration","introspection_endpoint":"http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect","introspection_client_id":"dpop-client","introspection_client_secret":"dpop-client-secret","introspection_cache_ttl":300,"replay_cache":{"type":"memory","fallback":"memory"}}'
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  # --- Scenario 3: Strict (strict_htu, uri_allow, token_issuer) ---
+  - uri: /dpop/lua/strict
+    plugins:
+      keymate-dpop:
+        allowed_algs: ["ES256"]
+        proof_max_age: 120
+        clock_skew_seconds: 5
+        strict_htu: true
+        public_base_url: http://localhost:9080
+        send_thumbprint_header: true
+        verify_access_token: true
+        uri_allow: ["/dpop/lua/strict", "/dpop/wasm_go/strict"]
+        token_issuer: http://keycloak:8080/realms/dpop-example
+        discovery: http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration
+        introspection_endpoint: http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect
+        introspection_client_id: dpop-client
+        introspection_client_secret: dpop-client-secret
+        replay_cache:
+          type: memory
+          fallback: memory
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  - uri: /dpop/wasm_go/strict
+    plugins:
+      keymate-dpop-wasm:
+        conf: '{"allowed_algs":["ES256"],"proof_max_age":120,"clock_skew_seconds":5,"strict_htu":true,"public_base_url":"http://localhost:9080","send_thumbprint_header":true,"verify_access_token":true,"uri_allow":["/dpop/lua/strict","/dpop/wasm_go/strict"],"token_issuer":"http://keycloak:8080/realms/dpop-example","discovery":"http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration","introspection_endpoint":"http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect","introspection_client_id":"dpop-client","introspection_client_secret":"dpop-client-secret","replay_cache":{"type":"memory","fallback":"memory"}}'
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  # --- Scenario 3b: Public (bypass — not in uri_allow, same config as strict) ---
+  - uri: /dpop/lua/public
+    plugins:
+      keymate-dpop:
+        allowed_algs: ["ES256"]
+        proof_max_age: 120
+        clock_skew_seconds: 5
+        strict_htu: true
+        public_base_url: http://localhost:9080
+        send_thumbprint_header: true
+        verify_access_token: true
+        uri_allow: ["/dpop/lua/strict", "/dpop/wasm_go/strict"]
+        token_issuer: http://keycloak:8080/realms/dpop-example
+        discovery: http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration
+        introspection_endpoint: http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect
+        introspection_client_id: dpop-client
+        introspection_client_secret: dpop-client-secret
+        replay_cache:
+          type: memory
+          fallback: memory
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  - uri: /dpop/wasm_go/public
+    plugins:
+      keymate-dpop-wasm:
+        conf: '{"allowed_algs":["ES256"],"proof_max_age":120,"clock_skew_seconds":5,"strict_htu":true,"public_base_url":"http://localhost:9080","send_thumbprint_header":true,"verify_access_token":true,"uri_allow":["/dpop/lua/strict","/dpop/wasm_go/strict"],"token_issuer":"http://keycloak:8080/realms/dpop-example","discovery":"http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration","introspection_endpoint":"http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect","introspection_client_id":"dpop-client","introspection_client_secret":"dpop-client-secret","replay_cache":{"type":"memory","fallback":"memory"}}'
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  # --- Scenario 4: Timing (RS256 only, zero clock skew) ---
+  - uri: /dpop/lua/timing
+    plugins:
+      keymate-dpop:
+        allowed_algs: ["RS256"]
+        proof_max_age: 120
+        clock_skew_seconds: 0
+        strict_htu: false
+        send_thumbprint_header: true
+        verify_access_token: true
+        discovery: http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration
+        introspection_endpoint: http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect
+        introspection_client_id: dpop-client
+        introspection_client_secret: dpop-client-secret
+        replay_cache:
+          type: memory
+          fallback: memory
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+  - uri: /dpop/wasm_go/timing
+    plugins:
+      keymate-dpop-wasm:
+        conf: '{"allowed_algs":["RS256"],"proof_max_age":120,"clock_skew_seconds":0,"strict_htu":false,"send_thumbprint_header":true,"verify_access_token":true,"discovery":"http://keycloak:8080/realms/dpop-example/.well-known/openid-configuration","introspection_endpoint":"http://keycloak:8080/realms/dpop-example/protocol/openid-connect/token/introspect","introspection_client_id":"dpop-client","introspection_client_secret":"dpop-client-secret","replay_cache":{"type":"memory","fallback":"memory"}}'
+    upstream:
+      type: roundrobin
+      nodes:
+        echoserver:8080: 1
+
+#END

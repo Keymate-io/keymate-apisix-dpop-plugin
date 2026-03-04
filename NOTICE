@@ -1,0 +1,11 @@
+Keymate APISIX DPoP Plugin
+Copyright 2025-2026 Keymate Authors
+
+This project includes software developed at Keymate (https://github.com/Keymate-io/keymate-apisix-dpop-plugin).
+
+It implements the OAuth 2.0 Demonstrating Proof of Possession (DPoP) specification
+(RFC 9449) for Apache APISIX. No proprietary or patented algorithms are intentionally
+included to the best of our knowledge.
+
+This product uses the proxy-wasm-go-sdk (https://github.com/tetratelabs/proxy-wasm-go-sdk),
+licensed under the Apache License 2.0.

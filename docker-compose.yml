@@ -1,0 +1,46 @@
+services:
+  # --- Apache APISIX (standalone mode, no etcd needed) ---
+  apisix:
+    image: apache/apisix:3.11.0-debian
+    ports:
+      - "9080:9080"
+      - "9443:9443"
+    volumes:
+      - ./example/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+      - ./example/apisix/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+      - ./lua/keymate-dpop.lua:/usr/local/apisix/apisix/plugins/keymate-dpop.lua:ro
+      - ./plugins/wasm/keymate-dpop.wasm:/usr/local/apisix/wasm/keymate-dpop.wasm:ro
+    networks:
+      - dpop-net
+
+  # --- Keycloak (OIDC provider) ---
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --features=dpop --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: keycloak
+      KC_HOSTNAME_STRICT: "false"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./example/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    networks:
+      - dpop-net
+
+  # --- Echo Server (upstream mock — forwards request headers as response headers) ---
+  echoserver:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./example/echoserver/server.js:/app/server.js:ro
+    environment:
+      PORT: 8080
+    command: node server.js
+    networks:
+      - dpop-net
+
+networks:
+  dpop-net:
+    driver: bridge
